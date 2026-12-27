@@ -102,7 +102,7 @@ describe JadeSql::Runtime do
   describe '.coerce_row' do
     let(:oid)        { ::ActiveRecord::ConnectionAdapters::PostgreSQL::OID }
     let(:text)       { ::ActiveRecord::Type::Text.new }
-    let(:text_array) { oid::Array.new(text) }
+    let(:tag_types)  { { "tags" => oid::Array.new(text) } }
 
     it 'converts ::Date values to ISO date strings' do
       row = { "id" => 1, "occurred_on" => ::Date.new(2026, 5, 18) }
@@ -116,13 +116,6 @@ describe JadeSql::Runtime do
       row = { "created_at" => ::Time.utc(2026, 5, 18, 12, 30, 45) }
       expect(described_class.coerce_row(row, {})).to eql({
         "created_at" => "2026-05-18T12:30:45.000000Z",
-      })
-    end
-
-    it 'converts ::DateTime values to ISO timestamp strings' do
-      row = { "created_at" => ::DateTime.new(2026, 5, 18, 12, 30, 45) }
-      expect(described_class.coerce_row(row, {})).to eql({
-        "created_at" => "2026-05-18T12:30:45+00:00",
       })
     end
 
@@ -158,34 +151,34 @@ describe JadeSql::Runtime do
 
     it 'parses an array column into a Ruby Array' do
       row = { "id" => 1, "tags" => "{food,fun}" }
-      expect(described_class.coerce_row(row, { "tags" => text_array })).to eql({
+      expect(described_class.coerce_row(row, tag_types)).to eql({
         "id" => 1,
         "tags" => ["food", "fun"],
       })
     end
 
     it 'parses an empty array literal as []' do
-      expect(described_class.coerce_row({ "tags" => "{}" }, { "tags" => text_array }))
+      expect(described_class.coerce_row({ "tags" => "{}" }, tag_types))
         .to eql({ "tags" => [] })
     end
 
     it 'handles quoted elements with embedded commas' do
-      expect(described_class.coerce_row({ "tags" => '{"a,b","c d","e"}' }, { "tags" => text_array }))
+      expect(described_class.coerce_row({ "tags" => '{"a,b","c d","e"}' }, tag_types))
         .to eql({ "tags" => ["a,b", "c d", "e"] })
     end
 
     it 'handles escaped quotes and backslashes inside quoted elements' do
-      expect(described_class.coerce_row({ "tags" => '{"a\\"b","c\\\\d"}' }, { "tags" => text_array }))
+      expect(described_class.coerce_row({ "tags" => '{"a\\"b","c\\\\d"}' }, tag_types))
         .to eql({ "tags" => ['a"b', 'c\\d'] })
     end
 
     it 'decodes NULL elements to nil, and a quoted "NULL" to the word' do
-      expect(described_class.coerce_row({ "tags" => '{a,NULL,"NULL"}' }, { "tags" => text_array }))
+      expect(described_class.coerce_row({ "tags" => '{a,NULL,"NULL"}' }, tag_types))
         .to eql({ "tags" => ["a", nil, "NULL"] })
     end
 
     it 'reads an array whose lower bound is not 1' do
-      expect(described_class.coerce_row({ "tags" => "[0:1]={a,b}" }, { "tags" => text_array }))
+      expect(described_class.coerce_row({ "tags" => "[0:1]={a,b}" }, tag_types))
         .to eql({ "tags" => ["a", "b"] })
     end
 

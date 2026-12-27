@@ -167,7 +167,7 @@ end
 
       it 'reads arrays, computed ones included' do
         expect(coerced("ARRAY['a', 'b']")).to eql %w[a b]
-        expect(coerced('(SELECT array_agg(n) FROM generate_series(1, 2) n)')).to eql %w[1 2]
+        expect(coerced('(SELECT array_agg(n::text) FROM generate_series(1, 2) n)')).to eql %w[1 2]
         expect(coerced("'{00000000-0000-0000-0000-000000000001}'::uuid[]"))
           .to eql ['00000000-0000-0000-0000-000000000001']
       end

@@ -100,9 +100,13 @@ describe JadeSql::Runtime do
   end
 
   describe '.coerce_row' do
+    let(:oid)        { ::ActiveRecord::ConnectionAdapters::PostgreSQL::OID }
+    let(:text)       { ::ActiveRecord::Type::Text.new }
+    let(:text_array) { oid::Array.new(text) }
+
     it 'converts ::Date values to ISO date strings' do
       row = { "id" => 1, "occurred_on" => ::Date.new(2026, 5, 18) }
-      expect(described_class.coerce_row(row)).to eql({
+      expect(described_class.coerce_row(row, {})).to eql({
         "id" => 1,
         "occurred_on" => "2026-05-18",
       })
@@ -110,71 +114,95 @@ describe JadeSql::Runtime do
 
     it 'converts ::Time values to ISO timestamp strings' do
       row = { "created_at" => ::Time.utc(2026, 5, 18, 12, 30, 45) }
-      expect(described_class.coerce_row(row)).to eql({
-        "created_at" => "2026-05-18T12:30:45Z",
+      expect(described_class.coerce_row(row, {})).to eql({
+        "created_at" => "2026-05-18T12:30:45.000000Z",
       })
     end
 
     it 'converts ::DateTime values to ISO timestamp strings' do
       row = { "created_at" => ::DateTime.new(2026, 5, 18, 12, 30, 45) }
-      expect(described_class.coerce_row(row)).to eql({
+      expect(described_class.coerce_row(row, {})).to eql({
         "created_at" => "2026-05-18T12:30:45+00:00",
       })
     end
 
     it 'converts ::BigDecimal to the exact decimal wire form (mantissa e exponent)' do
       # 0.1750 normalizes to mantissa 175, exponent -3 — no Float rounding
-      expect(described_class.coerce_row({ "rate" => BigDecimal("0.1750") }))
+      expect(described_class.coerce_row({ "rate" => BigDecimal("0.1750") }, {}))
         .to eql({ "rate" => "175e-3" })
     end
 
     it 'raises on a non-finite ::BigDecimal rather than decoding it as 0' do
-      expect { described_class.coerce_row({ "x" => BigDecimal("NaN") }) }
+      expect { described_class.coerce_row({ "x" => BigDecimal("NaN") }, {}) }
         .to raise_error(ArgumentError, /non-finite/)
-      expect { described_class.coerce_row({ "x" => BigDecimal("Infinity") }) }
+      expect { described_class.coerce_row({ "x" => BigDecimal("Infinity") }, {}) }
         .to raise_error(ArgumentError, /non-finite/)
     end
 
     it 'leaves other values untouched' do
       row = { "id" => 1, "name" => "Paul", "balance" => 100, "active" => true, "extra" => nil }
-      expect(described_class.coerce_row(row)).to eql(row)
+      expect(described_class.coerce_row(row, {})).to eql(row)
     end
 
-    it 'parses Postgres array literals into Ruby Arrays' do
+    it 'keeps the microseconds of a ::Time' do
+      row = { "at" => ::Time.utc(2026, 1, 1, 0, 0, 0, 123_456) }
+      expect(described_class.coerce_row(row, {}))
+        .to eql({ "at" => "2026-01-01T00:00:00.123456Z" })
+    end
+
+    it 'writes a ::Time at an offset as the same moment in UTC' do
+      row = { "at" => ::Time.new(2026, 1, 1, 0, 0, 0, "-03:00") }
+      expect(described_class.coerce_row(row, {}))
+        .to eql({ "at" => "2026-01-01T03:00:00.000000Z" })
+    end
+
+    it 'parses an array column into a Ruby Array' do
       row = { "id" => 1, "tags" => "{food,fun}" }
-      expect(described_class.coerce_row(row)).to eql({
+      expect(described_class.coerce_row(row, { "tags" => text_array })).to eql({
         "id" => 1,
         "tags" => ["food", "fun"],
       })
     end
 
     it 'parses an empty array literal as []' do
-      expect(described_class.coerce_row({ "tags" => "{}" })).to eql({ "tags" => [] })
+      expect(described_class.coerce_row({ "tags" => "{}" }, { "tags" => text_array }))
+        .to eql({ "tags" => [] })
     end
 
     it 'handles quoted elements with embedded commas' do
-      expect(described_class.coerce_row({ "tags" => '{"a,b","c d","e"}' }))
+      expect(described_class.coerce_row({ "tags" => '{"a,b","c d","e"}' }, { "tags" => text_array }))
         .to eql({ "tags" => ["a,b", "c d", "e"] })
     end
 
     it 'handles escaped quotes and backslashes inside quoted elements' do
-      expect(described_class.coerce_row({ "tags" => '{"a\\"b","c\\\\d"}' }))
+      expect(described_class.coerce_row({ "tags" => '{"a\\"b","c\\\\d"}' }, { "tags" => text_array }))
         .to eql({ "tags" => ['a"b', 'c\\d'] })
     end
 
-    it 'decodes NULL elements to nil' do
-      expect(described_class.coerce_row({ "tags" => "{a,NULL,b}" }))
-        .to eql({ "tags" => ["a", nil, "b"] })
+    it 'decodes NULL elements to nil, and a quoted "NULL" to the word' do
+      expect(described_class.coerce_row({ "tags" => '{a,NULL,"NULL"}' }, { "tags" => text_array }))
+        .to eql({ "tags" => ["a", nil, "NULL"] })
     end
 
-    it 'leaves strings that look like JSON objects alone' do
-      expect(described_class.coerce_row({ "blob" => '{"k":"v"}' }))
-        .to eql({ "blob" => '{"k":"v"}' })
+    it 'reads an array whose lower bound is not 1' do
+      expect(described_class.coerce_row({ "tags" => "[0:1]={a,b}" }, { "tags" => text_array }))
+        .to eql({ "tags" => ["a", "b"] })
     end
 
-    it 'leaves nested JSON objects alone' do
-      expect(described_class.coerce_row({ "blob" => '{"a":{"b":1}}' }))
-        .to eql({ "blob" => '{"a":{"b":1}}' })
+    it 'leaves a text column alone, whatever its value looks like' do
+      row = { "a" => "{hello}", "b" => "{}", "c" => "{x,y}" }
+      expect(described_class.coerce_row(row, { "a" => text, "b" => text, "c" => text }))
+        .to eql(row)
+    end
+
+    it 'leaves a jsonb column alone, empty object included' do
+      row = { "a" => '{"a":{"b":1}}', "b" => "{}" }
+      expect(described_class.coerce_row(row, { "a" => oid::Jsonb.new, "b" => oid::Jsonb.new }))
+        .to eql(row)
+    end
+
+    it 'leaves a string alone when the adapter reports no types' do
+      expect(described_class.coerce_row({ "a" => "{hello}" }, {})).to eql({ "a" => "{hello}" })
     end
   end
 

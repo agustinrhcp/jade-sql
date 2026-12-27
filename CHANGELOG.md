@@ -2,6 +2,25 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **A `text` value in braces is read as text.** Any string shaped like
+  `{…}` that did not look like a JSON object was taken for a Postgres array,
+  so a `text` column holding `{hello}` or `{}` arrived as a list and failed
+  to decode, and an empty `jsonb` object arrived as an empty list. The
+  column's type in the result now decides, and `pg` parses the array: a
+  quoted `"NULL"` element stays the word, and nested arrays and ones with a
+  lower bound other than 1 are read. An enum's array created after the
+  connection opened has a type ActiveRecord does not know yet, and is read as
+  text until it reconnects.
+- **A timestamp keeps its fraction, and a `timestamptz` decodes.** Both were
+  written to the second, so `00:00:00.123456` arrived as `00:00:00Z`. They now
+  carry six digits, of which `Clock.Instant` holds the first three. A
+  `timestamptz`, or a `timestamp` under `default_timezone = :local`, carried
+  an offset `Clock.Instant` refuses; both arrive in UTC. **A timestamp read
+  into a `String` field changes**: `2026-01-01T00:00:00Z` is now
+  `2026-01-01T00:00:00.000000Z`, and one that carried an offset ends in `Z`.
+
 ## [0.10.0] - 2026-09-20
 
 Requires `jade-lang ~> 0.12.0`.

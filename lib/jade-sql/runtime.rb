@@ -18,10 +18,10 @@ module JadeSql
 
     task :port_execute_one do |t, sql, params|
       conn = ::ActiveRecord::Base.connection
-      rows = conn.exec_query(statement(sql, params, conn), "Jade", typed_params(params, conn)).to_a
-      case rows.length
+      result = conn.exec_query(statement(sql, params, conn), "Jade", typed_params(params, conn))
+      case result.length
       when 0 then t.err(JadeSql::SqlErrors.not_found)
-      when 1 then t.ok(coerce_row(rows.first))
+      when 1 then t.ok(coerce_row(result.first, result.column_types))
       else        t.err(JadeSql::SqlErrors.too_many_rows)
       end
     rescue ::ActiveRecord::StatementInvalid => e
@@ -30,16 +30,17 @@ module JadeSql
 
     task :port_execute_many do |t, sql, params|
       conn = ::ActiveRecord::Base.connection
-      rows = conn.exec_query(statement(sql, params, conn), "Jade", typed_params(params, conn)).to_a
-      t.ok(rows.map { |row| coerce_row(row) })
+      result = conn.exec_query(statement(sql, params, conn), "Jade", typed_params(params, conn))
+      t.ok(result.map { |row| coerce_row(row, result.column_types) })
     rescue ::ActiveRecord::StatementInvalid => e
       t.err(translate(e))
     end
 
     task :port_execute_rows do |t, sql, params|
       conn = ::ActiveRecord::Base.connection
-      rows = conn.exec_query(statement(sql, params, conn), "Jade", typed_params(params, conn)).rows
-      t.ok(rows.map { |row| row.map { coerce_value(it) } })
+      result = conn.exec_query(statement(sql, params, conn), "Jade", typed_params(params, conn))
+      types = result.column_types
+      t.ok(result.rows.map { |row| row.each_with_index.map { |v, i| coerce_value(v, types[i]) } })
     rescue ::ActiveRecord::StatementInvalid => e
       t.err(translate(e))
     end
@@ -90,24 +91,23 @@ module JadeSql
     # Most rows have nothing to convert — Integers, plain Strings and nils
     # all come back as themselves — so the copy only happens once a value
     # actually changes, and each value is still only looked at once.
-    def self.coerce_row(row)
+    def self.coerce_row(row, types)
       out = nil
 
       row.each_pair do |k, v|
-        coerced = coerce_value(v)
+        coerced = coerce_value(v, types[k])
         (out ||= row.dup)[k] = coerced unless coerced.equal?(v)
       end
 
       out || row
     end
 
-    def self.coerce_value(v)
+    def self.coerce_value(v, type)
       case v
-      when ::Date             then v.iso8601
-      when ::Time, ::DateTime then v.iso8601
-      when ::BigDecimal       then decimal_wire(v)
-      when ::String
-        pg_array_literal?(v) ? parse_pg_array(v) : v
+      when ::Date       then v.iso8601
+      when ::Time       then v.getutc.iso8601(6)
+      when ::BigDecimal then decimal_wire(v)
+      when ::String     then pg_array?(type) ? parse_pg_array(v, type) : v
       else v
       end
     end
@@ -127,56 +127,15 @@ module JadeSql
       "#{coefficient}e#{exponent}"
     end
 
-    # PG arrays render as `{}`, `{a,b,c}`, `{"a,b","c"}`, with NULL as
-    # bare `NULL`. Quoted elements escape `"` and `\` with backslashes.
-    # The JSON-object guard rejects `{"key":...}` shapes — they share the
-    # outer braces but should reach Decode.Value as plain strings (or as
-    # Hash if AR already typecast the column).
-    PG_ARRAY_LITERAL = /\A\{.*\}\z/m
-    JSON_OBJECT_HEAD = /\A\{\s*"[^"]*"\s*:/m
-
-    def self.pg_array_literal?(s)
-      s.match?(PG_ARRAY_LITERAL) && !s.match?(JSON_OBJECT_HEAD)
+    def self.pg_array?(type)
+      defined?(::ActiveRecord::ConnectionAdapters::PostgreSQL::OID::Array) &&
+        type.is_a?(::ActiveRecord::ConnectionAdapters::PostgreSQL::OID::Array)
     end
 
-    def self.parse_pg_array(s)
-      inner = s[1..-2]
-      return [] if inner.empty?
-
-      elements = []
-      buffer = String.new
-      in_quotes = false
-      i = 0
-      while i < inner.length
-        c = inner[i]
-        if in_quotes
-          if c == '\\' && i + 1 < inner.length
-            buffer << inner[i + 1]
-            i += 2
-            next
-          elsif c == '"'
-            in_quotes = false
-          else
-            buffer << c
-          end
-        else
-          if c == '"'
-            in_quotes = true
-          elsif c == ','
-            elements << decode_element(buffer)
-            buffer = String.new
-          else
-            buffer << c
-          end
-        end
-        i += 1
-      end
-      elements << decode_element(buffer)
-      elements
-    end
-
-    def self.decode_element(raw)
-      raw == "NULL" ? nil : raw
+    def self.parse_pg_array(literal, type)
+      ::PG::TextDecoder::Array
+        .new(delimiter: type.delimiter)
+        .decode(literal)
     end
 
     # Read from Postgres rather than from ActiveRecord's classes for these,

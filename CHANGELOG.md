@@ -2,6 +2,33 @@
 
 ## [Unreleased]
 
+### Breaking
+
+- **A timestamp read into a `String` field is written differently.** It is in
+  UTC and always carries six digits: `2026-01-01T00:00:00Z` is now
+  `2026-01-01T00:00:00.000000Z`, and one that carried an offset ends in `Z`.
+- **An array whose type ActiveRecord does not know is read as text.** That is
+  `record[]` (an `array_agg` over a row), `regclass[]`, an array of a
+  composite type, one cast to `::text`, and an enum's array when the enum was
+  created after the connection opened, until it reconnects. These used to
+  arrive as a list. Cast the others to `text[]` to read a `List(String)`.
+
+### Fixed
+
+- **A `text` value in braces is read as text.** Any string shaped like
+  `{…}` that did not look like a JSON object was taken for a Postgres array,
+  so a `text` column holding `{hello}` or `{}` arrived as a list and failed
+  to decode, and an empty `jsonb` object arrived as an empty list. The
+  column's type in the result now decides, and `pg` parses the array: a
+  quoted `"NULL"` element stays the word, and nested arrays and ones with a
+  lower bound other than 1 are read.
+- **A timestamp keeps its fraction, and a `timestamptz` decodes.** Both were
+  written to the second, so `00:00:00.123456` arrived as `00:00:00Z`. They now
+  carry six digits, of which `Clock.Instant` holds the first three. A
+  `timestamptz`, or a `timestamp` under `default_timezone = :local`, carried
+  an offset `Clock.Instant` refuses; both arrive in UTC. The elements of a
+  `timestamptz[]` still carry theirs.
+
 ## [0.10.0] - 2026-09-20
 
 Requires `jade-lang ~> 0.12.0`.
